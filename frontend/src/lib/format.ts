@@ -1,6 +1,6 @@
-// Currency + date formatters.
-import dayjs from "dayjs";
+// Currency + date formatters (localization-aware).
 import { Language, tDay } from "@/src/lib/i18n";
+import { tDateShort } from "@/src/lib/i18n-dates";
 
 export function formatINR(n: number, compact = false): string {
   if (Number.isNaN(n) || n === undefined || n === null) return "₹0";
@@ -14,17 +14,21 @@ export function formatINR(n: number, compact = false): string {
   return `₹${Math.round(n).toLocaleString("en-IN")}`;
 }
 
-export function formatDate(iso: string | Date): string {
-  return dayjs(iso).format("DD MMM, hh:mm A");
+export function formatDate(iso: string | Date, lang: Language = "en"): string {
+  return tDateShort(iso, lang);
 }
 
-export function formatDateShort(iso: string | Date): string {
-  return dayjs(iso).format("DD MMM");
+export function formatDateShort(iso: string | Date, lang: Language = "en"): string {
+  return tDateShort(iso, lang);
 }
 
 export function relativeDay(iso: string | Date, lang: Language = "en"): string {
-  const d = dayjs(iso);
-  const diff = dayjs().diff(d, "day");
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  const now = new Date();
+  const start = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diff = Math.round((today.getTime() - start.getTime()) / 86400000);
   if (diff < 7 && diff >= 0) return tDay(diff, lang);
-  return d.format("DD MMM");
+  return tDateShort(d, lang);
 }

@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { View, Text, ScrollView, RefreshControl, TouchableOpacity } from "react-native";
+import { View, Text, ScrollView, RefreshControl, TouchableOpacity, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useFocusEffect } from "expo-router";
 import { MaterialIcons } from "@expo/vector-icons";
+import * as Sharing from "expo-sharing";
+import * as FileSystem from "expo-file-system";
 
 import { useTheme } from "@/src/contexts/ThemeContext";
 import { useAuth } from "@/src/contexts/AuthContext";
@@ -12,6 +14,7 @@ import { t, tCat } from "@/src/lib/i18n";
 import { Card, CategoryIcon, FynoraLogo, GradientCard } from "@/src/components/ui";
 import { GaugeChart, DonutChart } from "@/src/components/charts";
 import { gradients, spacing } from "@/src/lib/theme";
+import { tMonthYear } from "@/src/lib/i18n-dates";
 
 type Dash = {
   income: number;
@@ -75,7 +78,7 @@ export default function Dashboard() {
           <GradientCard colors={gradients.secondary as any} style={{ padding: 18 }} testID="score-card">
             <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
               <View>
-                <Text style={{ color: "rgba(255,255,255,0.8)", fontSize: 12 }}>{data?.month || t("this_month", language)}</Text>
+                <Text style={{ color: "rgba(255,255,255,0.8)", fontSize: 12 }}>{(() => { const now = new Date(); return tMonthYear(now.getMonth() + 1, now.getFullYear(), language); })()}</Text>
                 <Text style={{ color: "#fff", fontWeight: "800", fontSize: 22 }}>{t("spending_score", language)}</Text>
                 <Text style={{ color: "#fff", fontWeight: "700", fontSize: 14, marginTop: 4 }}>
                   {data?.rating ? t(RATING_KEY[data.rating] || "good", language) : "—"}
@@ -97,6 +100,21 @@ export default function Dashboard() {
         </View>
 
         <View style={{ paddingHorizontal: spacing.lg }}>
+          <TouchableOpacity activeOpacity={0.85} testID="share-streak" onPress={async () => {
+            const text = `${t("share_streak_text", language, { n: streak?.current_streak ?? 0, best: streak?.best_streak ?? 0 })}\n#Fynora`;
+            try {
+              if (Platform.OS === "web") {
+                const nav: any = (globalThis as any).navigator;
+                if (nav?.share) { await nav.share({ text }); return; }
+                if (nav?.clipboard?.writeText) { await nav.clipboard.writeText(text); return; }
+              } else {
+                const dir = (FileSystem as any).cacheDirectory || (FileSystem as any).documentDirectory;
+                const uri = `${dir}fynora-streak.txt`;
+                await (FileSystem as any).writeAsStringAsync(uri, text, { encoding: (FileSystem as any).EncodingType?.UTF8 || "utf8" });
+                if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(uri, { mimeType: "text/plain" });
+              }
+            } catch {}
+          }}>
           <Card testID="streak-card">
             <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
               <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: "#F9731622", alignItems: "center", justifyContent: "center" }}>
@@ -113,6 +131,7 @@ export default function Dashboard() {
               <MaterialIcons name="chevron-right" size={22} color={colors.textMuted} />
             </View>
           </Card>
+          </TouchableOpacity>
         </View>
 
         <View style={{ padding: spacing.lg, flexDirection: "row", gap: 10, flexWrap: "wrap" }}>

@@ -33,7 +33,7 @@ export default function Calendar() {
       />
       <ScrollView contentContainerStyle={{ padding: spacing.lg, gap: 16, paddingBottom: 80 }}>
         <Card testID="calendar-card">
-          {data ? <SpendCalendar days={data.days} month={data.month} year={data.year} /> : null}
+          {data ? <SpendCalendar days={data.days} month={data.month} year={data.year} lang={language} /> : null}
         </Card>
         {top7.length ? (
           <Card>

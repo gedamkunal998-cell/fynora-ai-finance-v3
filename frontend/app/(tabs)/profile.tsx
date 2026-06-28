@@ -8,14 +8,16 @@ import { useTheme } from "@/src/contexts/ThemeContext";
 import { useAuth } from "@/src/contexts/AuthContext";
 import { api } from "@/src/lib/api";
 import { Card, ScreenHeader, GradientCard, FynoraLogo } from "@/src/components/ui";
+import { LanguagePickerSheet } from "@/src/components/language-picker";
 import { gradients, spacing } from "@/src/lib/theme";
-import { t, SUPPORTED_LANGUAGES } from "@/src/lib/i18n";
+import { t, SUPPORTED_LANGUAGES, Language } from "@/src/lib/i18n";
 
 export default function Profile() {
   const { colors, mode, toggleMode, language, setLanguage } = useTheme();
   const { user, logout } = useAuth();
   const router = useRouter();
   const [counts, setCounts] = useState({ txns: 0, badges: 0, goals: 0 });
+  const [langSheet, setLangSheet] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -34,11 +36,10 @@ export default function Profile() {
     router.replace("/(auth)/login" as any);
   };
 
-  const cycleLanguage = () => {
-    const idx = SUPPORTED_LANGUAGES.findIndex((l) => l.code === language);
-    const next = SUPPORTED_LANGUAGES[(idx + 1) % SUPPORTED_LANGUAGES.length];
-    setLanguage(next.code);
-    api("/settings", { method: "PATCH", body: JSON.stringify({ language: next.code }) }).catch(() => {});
+  const onLangSelect = (next: Language) => {
+    setLanguage(next);
+    setLangSheet(false);
+    api("/settings", { method: "PATCH", body: JSON.stringify({ language: next }) }).catch(() => {});
   };
 
   const currentLang = SUPPORTED_LANGUAGES.find((l) => l.code === language)?.native || "English";
@@ -70,6 +71,8 @@ export default function Profile() {
         </View>
 
         <Card>
+          <Item icon="workspace-premium" label={t("upgrade_to_pro", language)} onPress={() => router.push("/premium" as any)} testID="profile-premium" />
+          <Divider />
           <Item icon="emoji-events" label={t("achievements", language)} onPress={() => router.push("/achievements" as any)} testID="profile-achievements" />
           <Divider />
           <Item icon="flag" label={t("goals", language)} onPress={() => router.push("/goals" as any)} testID="profile-goals" />
@@ -82,7 +85,7 @@ export default function Profile() {
         <Card>
           <Item icon="dark-mode" label={`${t("theme", language)}: ${mode === "dark" ? t("theme_dark", language) : t("theme_light", language)}`} onPress={toggleMode} testID="toggle-theme" />
           <Divider />
-          <Item icon="language" label={`${t("language", language)}: ${currentLang}`} onPress={cycleLanguage} testID="toggle-language" />
+          <Item icon="language" label={`${t("language", language)}: ${currentLang}`} onPress={() => setLangSheet(true)} testID="open-language-picker" />
           <Divider />
           <Item icon="file-download" label={t("export", language)} onPress={() => router.push("/export" as any)} testID="profile-export" />
           <Divider />
@@ -96,6 +99,12 @@ export default function Profile() {
         </Card>
         <Text style={{ color: colors.textMuted, textAlign: "center", fontSize: 11, marginTop: 6 }}>{t("app_signature", language)}</Text>
       </ScrollView>
+      <LanguagePickerSheet
+        visible={langSheet}
+        onClose={() => setLangSheet(false)}
+        onSelect={onLangSelect}
+        current={language}
+      />
     </SafeAreaView>
   );
 }

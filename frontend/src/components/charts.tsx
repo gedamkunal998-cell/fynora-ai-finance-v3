@@ -6,6 +6,8 @@ import Svg, { Circle, Path, Rect, Defs, LinearGradient, Stop, G, Line, Text as S
 import { useTheme } from "@/src/contexts/ThemeContext";
 import { CATEGORY_META } from "@/src/lib/theme";
 import { formatINR } from "@/src/lib/format";
+import { tDayInitials } from "@/src/lib/i18n-dates";
+import { t } from "@/src/lib/i18n";
 
 // ---------------------------------------------------------------------------
 // Donut / Pie
@@ -214,10 +216,12 @@ export function SpendCalendar({
   days,
   month,
   year,
+  lang = "en",
 }: {
   days: { date: string; amount: number }[];
   month: number;
   year: number;
+  lang?: import("@/src/lib/i18n").Language;
 }) {
   const { colors } = useTheme();
   const map: Record<string, number> = {};
@@ -242,7 +246,7 @@ export function SpendCalendar({
   return (
     <View>
       <View style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: 6 }}>
-        {["S", "M", "T", "W", "T", "F", "S"].map((d, i) => (
+        {tDayInitials(lang).map((d, i) => (
           <Text key={i} style={{ color: colors.textMuted, width: 36, textAlign: "center", fontSize: 11 }}>
             {d}
           </Text>
@@ -275,9 +279,9 @@ export function SpendCalendar({
         })}
       </View>
       <View style={{ flexDirection: "row", justifyContent: "center", gap: 14, marginTop: 12 }}>
-        <Legend color="#00D09C44" label="Low" />
-        <Legend color="#F59E0B44" label="Medium" />
-        <Legend color="#EF444466" label="High" />
+        <Legend color="#00D09C44" label={t("legend_low", lang)} />
+        <Legend color="#F59E0B44" label={t("legend_medium", lang)} />
+        <Legend color="#EF444466" label={t("legend_high", lang)} />
       </View>
     </View>
   );

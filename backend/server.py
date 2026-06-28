@@ -32,6 +32,25 @@ ACCESS_TOKEN_EXPIRE_MINUTES = int(os.environ.get("ACCESS_TOKEN_EXPIRE_MINUTES", 
 ACCESS_TOKEN_REMEMBER_MINUTES = int(os.environ.get("ACCESS_TOKEN_REMEMBER_MINUTES", "43200"))
 EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
 EMERGENT_PUSH_KEY = os.environ.get("EMERGENT_PUSH_KEY", "placeholder")
+RAZORPAY_KEY_ID = os.environ.get("RAZORPAY_KEY_ID", "placeholder")
+RAZORPAY_KEY_SECRET = os.environ.get("RAZORPAY_KEY_SECRET", "placeholder")
+RAZORPAY_WEBHOOK_SECRET = os.environ.get("RAZORPAY_WEBHOOK_SECRET", "placeholder")
+
+# Premium plans (amounts in paise = INR * 100)
+PREMIUM_PLANS = {
+    "monthly": {"id": "monthly", "name": "Pro Monthly", "amount": 19900, "currency": "INR", "period": "month", "features": ["unlimited_ocr", "multi_currency", "premium_insights", "priority_support"]},
+    "annual": {"id": "annual", "name": "Pro Annual", "amount": 179900, "currency": "INR", "period": "year", "features": ["unlimited_ocr", "multi_currency", "premium_insights", "priority_support", "early_access"]},
+}
+
+# Supported currencies (multi-currency)
+SUPPORTED_CURRENCIES = {
+    "INR": {"symbol": "₹", "name": "Indian Rupee"},
+    "USD": {"symbol": "$", "name": "US Dollar"},
+    "EUR": {"symbol": "€", "name": "Euro"},
+    "GBP": {"symbol": "£", "name": "British Pound"},
+    "AED": {"symbol": "د.إ", "name": "UAE Dirham"},
+    "SGD": {"symbol": "S$", "name": "Singapore Dollar"},
+}
 
 EMERGENT_AUTH_BASE = "https://demobackend.emergentagent.com"
 EMERGENT_PUSH_BASE = "https://integrations.emergentagent.com"
@@ -1389,6 +1408,219 @@ async def restore(body: RestoreReq, authorization: Optional[str] = Header(None))
             except Exception:
                 pass
     return {"ok": True, "added": added, "replaced": body.replace}
+
+
+# ---------------------------------------------------------------------------
+# Premium / Razorpay subscription (P3)
+# ---------------------------------------------------------------------------
+class OrderReq(BaseModel):
+    plan_id: str  # "monthly" | "annual"
+
+
+class VerifyReq(BaseModel):
+    razorpay_order_id: str
+    razorpay_payment_id: str
+    razorpay_signature: str
+
+
+@api.get("/premium/status")
+async def premium_status(authorization: Optional[str] = Header(None)):
+    user = await get_user_from_token(authorization)
+    sub = await db.subscriptions.find_one({"user_id": user["user_id"], "active": True}, {"_id": 0})
+    if not sub:
+        return {"is_premium": False, "plan": None, "expires_at": None}
+    expires = ensure_aware(sub["expires_at"]) if sub.get("expires_at") else None
+    if expires and expires < now_utc():
+        await db.subscriptions.update_one({"_id": sub.get("_id")}, {"$set": {"active": False}})
+        return {"is_premium": False, "plan": None, "expires_at": None}
+    return {
+        "is_premium": True,
+        "plan": sub.get("plan_id"),
+        "expires_at": expires.isoformat() if expires else None,
+    }
+
+
+@api.get("/premium/plans")
+async def premium_plans():
+    return {"plans": list(PREMIUM_PLANS.values())}
+
+
+@api.post("/premium/order")
+async def premium_create_order(body: OrderReq, authorization: Optional[str] = Header(None)):
+    user = await get_user_from_token(authorization)
+    plan = PREMIUM_PLANS.get(body.plan_id)
+    if not plan:
+        raise HTTPException(400, "Invalid plan")
+    if RAZORPAY_KEY_ID == "placeholder" or RAZORPAY_KEY_SECRET == "placeholder":
+        # Dev mode: return a stub order so frontend wiring can be tested without keys
+        order_id = f"order_dev_{uuid.uuid4().hex[:14]}"
+        await db.payment_orders.insert_one({
+            "order_id": order_id,
+            "user_id": user["user_id"],
+            "plan_id": plan["id"],
+            "amount": plan["amount"],
+            "currency": plan["currency"],
+            "status": "created",
+            "mode": "dev_stub",
+            "created_at": now_utc(),
+        })
+        return {"order_id": order_id, "amount": plan["amount"], "currency": plan["currency"], "key_id": RAZORPAY_KEY_ID, "mode": "dev_stub", "plan": plan}
+    try:
+        import razorpay  # lazy import; only required when real keys present
+        rzp = razorpay.Client(auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET))
+        order = rzp.order.create({
+            "amount": plan["amount"],
+            "currency": plan["currency"],
+            "payment_capture": 1,
+            "notes": {"user_id": user["user_id"], "plan_id": plan["id"]},
+        })
+        await db.payment_orders.insert_one({
+            "order_id": order["id"],
+            "user_id": user["user_id"],
+            "plan_id": plan["id"],
+            "amount": plan["amount"],
+            "currency": plan["currency"],
+            "status": "created",
+            "mode": "razorpay",
+            "created_at": now_utc(),
+        })
+        return {"order_id": order["id"], "amount": plan["amount"], "currency": plan["currency"], "key_id": RAZORPAY_KEY_ID, "mode": "razorpay", "plan": plan}
+    except ImportError:
+        raise HTTPException(503, "Razorpay SDK not installed; run `pip install razorpay`.")
+    except Exception as e:
+        logger.warning(f"Razorpay order failed: {e}")
+        raise HTTPException(502, "Payment provider unavailable")
+
+
+@api.post("/premium/verify")
+async def premium_verify(body: VerifyReq, authorization: Optional[str] = Header(None)):
+    user = await get_user_from_token(authorization)
+    order = await db.payment_orders.find_one({"order_id": body.razorpay_order_id, "user_id": user["user_id"]}, {"_id": 0})
+    if not order:
+        raise HTTPException(404, "Order not found")
+    plan = PREMIUM_PLANS.get(order["plan_id"])
+    if not plan:
+        raise HTTPException(400, "Plan invalid")
+    if order.get("mode") == "razorpay" and RAZORPAY_KEY_SECRET != "placeholder":
+        try:
+            import razorpay
+            rzp = razorpay.Client(auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET))
+            rzp.utility.verify_payment_signature({
+                "razorpay_order_id": body.razorpay_order_id,
+                "razorpay_payment_id": body.razorpay_payment_id,
+                "razorpay_signature": body.razorpay_signature,
+            })
+        except Exception as e:
+            logger.warning(f"Signature verify failed: {e}")
+            raise HTTPException(400, "Signature verification failed")
+    period_days = 30 if plan["period"] == "month" else 365
+    expires_at = now_utc() + timedelta(days=period_days)
+    await db.subscriptions.update_one(
+        {"user_id": user["user_id"]},
+        {"$set": {
+            "user_id": user["user_id"],
+            "plan_id": plan["id"],
+            "order_id": body.razorpay_order_id,
+            "payment_id": body.razorpay_payment_id,
+            "active": True,
+            "expires_at": expires_at,
+            "updated_at": now_utc(),
+        }},
+        upsert=True,
+    )
+    await db.payment_orders.update_one({"order_id": body.razorpay_order_id}, {"$set": {"status": "paid"}})
+    return {"ok": True, "plan": plan["id"], "expires_at": expires_at.isoformat()}
+
+
+@api.post("/premium/webhook")
+async def premium_webhook(payload: Dict[str, Any], x_razorpay_signature: Optional[str] = Header(None)):
+    """Razorpay webhook endpoint. Signature verification when key present."""
+    if RAZORPAY_WEBHOOK_SECRET != "placeholder" and x_razorpay_signature:
+        try:
+            import razorpay
+            rzp = razorpay.Client(auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET))
+            import json as _json
+            rzp.utility.verify_webhook_signature(_json.dumps(payload), x_razorpay_signature, RAZORPAY_WEBHOOK_SECRET)
+        except Exception as e:
+            logger.warning(f"Webhook signature failed: {e}")
+            raise HTTPException(400, "Invalid signature")
+    event = payload.get("event")
+    logger.info(f"Razorpay webhook event: {event}")
+    return {"received": True}
+
+
+# ---------------------------------------------------------------------------
+# Multi-currency (P3)
+# ---------------------------------------------------------------------------
+@api.get("/currencies")
+async def list_currencies():
+    return [{"code": c, **info} for c, info in SUPPORTED_CURRENCIES.items()]
+
+
+class CurrencyReq(BaseModel):
+    code: str
+
+
+@api.post("/user/currency")
+async def set_currency(body: CurrencyReq, authorization: Optional[str] = Header(None)):
+    user = await get_user_from_token(authorization)
+    if body.code not in SUPPORTED_CURRENCIES:
+        raise HTTPException(400, "Unsupported currency")
+    await db.users.update_one({"user_id": user["user_id"]}, {"$set": {"currency": body.code}})
+    return {"ok": True, "currency": body.code}
+
+
+# ---------------------------------------------------------------------------
+# OCR Receipt scanning (P3) — Claude Vision via emergentintegrations
+# ---------------------------------------------------------------------------
+class OcrReceiptReq(BaseModel):
+    image_base64: str  # data URI or raw base64
+
+
+@api.post("/ocr/receipt")
+async def ocr_receipt(body: OcrReceiptReq, authorization: Optional[str] = Header(None)):
+    user = await get_user_from_token(authorization)
+    # Premium gating
+    sub = await db.subscriptions.find_one({"user_id": user["user_id"], "active": True}, {"_id": 0})
+    is_premium = bool(sub and (not sub.get("expires_at") or ensure_aware(sub["expires_at"]) > now_utc()))
+    if not is_premium:
+        # Allow 3 free OCR calls per user as a teaser
+        ocr_count = await db.ocr_usage.count_documents({"user_id": user["user_id"]})
+        if ocr_count >= 3:
+            raise HTTPException(402, "Premium required: free OCR limit reached (3/3). Upgrade to Pro for unlimited scans.")
+    try:
+        from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
+        b64 = body.image_base64
+        if b64.startswith("data:"):
+            b64 = b64.split(",", 1)[1]
+        chat = LlmChat(
+            api_key=EMERGENT_LLM_KEY,
+            session_id=f"ocr-{user['user_id']}-{uuid.uuid4().hex[:6]}",
+            system_message=(
+                "You are an expert receipt OCR. Extract these fields from the image and return STRICT JSON only "
+                "(no prose, no markdown, no backticks): "
+                '{"merchant": "string", "amount": number, "currency": "INR|USD|EUR|GBP|AED|SGD", '
+                '"date": "YYYY-MM-DD or null", "category_hint": "Food|Fuel|Shopping|Travel|Bills|Healthcare|'
+                'Education|Entertainment|Rent|EMI|Investment|Others"}.'
+            ),
+        ).with_model("anthropic", "claude-sonnet-4-5-20250929")
+        msg = UserMessage(text="Extract receipt fields as JSON.", image_contents=[ImageContent(image_base64=b64)])
+        resp = await chat.send_message(msg)
+        import json as _json
+        raw = (resp or "").strip()
+        if raw.startswith("```"):
+            raw = raw.strip("`")
+            if raw.lower().startswith("json"):
+                raw = raw[4:].strip()
+        parsed = _json.loads(raw)
+        # Persist usage
+        await db.ocr_usage.insert_one({"user_id": user["user_id"], "at": now_utc(), "merchant": parsed.get("merchant")})
+        return {"ok": True, "parsed": parsed, "is_premium": is_premium}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.warning(f"OCR failed: {e}")
+        raise HTTPException(502, "OCR provider unavailable. Try again later.")
 
 
 # ---------------------------------------------------------------------------
